@@ -15,6 +15,7 @@ for key, (ins, outs, _) in S.COMPS.items():
     assert key in REAL, "실제 목록에 없음: " + key
     assert [(n, a) for n, a, _ in ins] == [(i[0], i[3]) for i in REAL[key]["inputs"]], "입력이 다름: " + key
     assert outs == [o[0] for o in REAL[key]["outputs"]], "출력이 다름: " + key
+    assert S.LIST_OUTS.get(key, []) == [o[0] for o in REAL[key]["outputs"] if o[3] != "item"], "목록 출력이 다름: " + key
 for key, ins in S.TREE_COMPS.items():
     assert set(ins) <= {i[0] for i in REAL[key]["inputs"]}, "입력이 다름: " + key
 
@@ -121,6 +122,35 @@ assert S.B.validate_graph(g, S.B.CatalogIndex(list(REAL.values()))) == []
 s = S.Sim(g).run(); assert not s.problems(), s.problems()
 geo = s.baked(); assert len(geo) == 1
 lo, hi = geo[0][0].bbox(); assert np.allclose(lo, (0, 0, -900), atol=5) and np.allclose(hi, (12000, 9000, 900), atol=5), (lo, hi)
+
+
+# 7. 계산에 실패한 자리는 빈 값으로 남아 뒤 순번이 밀리지 않는다
+r, m = run("Maths/Operators/Division", A=[8], B=[1, 0, 4]); assert r["Result"] == [[8, None, 2]] and "{0}의 1번" in m[0][1], (r, m)
+r, m = run("Maths/Operators/Addition", A=[8, None, 2], B=[1]); assert r["Result"] == [[9, None, 3]] and not m  # 같은 오류를 되풀이하지 않는다
+r, m = run("Sets/List/Reverse List", List=[8, None, 2]); assert r["List"] == [[2, None, 8]] and not m
+r, m = run("Sets/List/List Item", List=[8, None, 2], Index=[0, 1, 2]); assert r["Item"] == [[8, None, 2]] and not m
+r, m = run("Maths/Domain/Bounds", Numbers=[8, None, 2]); assert r["Domain"] == [[("dom", 2, 8)]] and m[0][0] == "warning"
+r, m = run("Maths/Domain/Bounds", Numbers=[None]); assert r["Domain"] == [[None]]
+r, m = run("Maths/Domain/Divide Domain", Domain=[("dom", 0, 1)], Count=[1, 0, 2]); assert [len(b) for b in r["Segments"]] == [1, 0, 2]  # 목록 출력은 빈 가지
+ins, outs, f = S.COMPS["Maths/Operators/Addition"]
+r = S.run_comp("Maths/Operators/Addition", ins, outs, f, {"A": {(0,): [1], (1,): [], (2,): [3]}, "B": {(0,): [0]}}, [])["Result"]
+assert list(r.items()) == [((0,), [1]), ((1,), []), ((2,), [3])]  # 빈 가지도 자리를 지킨다
+
+
+def columns():
+    """기둥 5개: 반지름 목록의 가운데가 0이라 그 기둥만 만들 수 없다. 높이는 기둥마다 다르다."""
+    n = lambda i, c, **k: dict(id=i, component=c, group="g", nickname=i, **k)
+    return {"title": "기둥", "summary": "", "notes": "", "groups": [{"id": "g", "label": "g", "note": ""}], "nodes": [
+        n("x", "Params/Input/Panel", text="0\n2000\n4000\n6000\n8000"), n("r", "Params/Input/Panel", text="500\n500\n0\n500\n500"),
+        n("h", "Params/Input/Panel", text="1000\n2000\n3000\n4000\n5000"), n("pt", "Vector/Point/Construct Point"), n("cir", "Curve/Primitive/Circle CNR"),
+        n("uz", "Vector/Vector/Unit Z"), n("ext", "Surface/Freeform/Extrude", bake=True, material="concrete")],
+        "wires": [["x", "", "pt", "X coordinate"], ["pt", "Point", "cir", "Center"], ["r", "", "cir", "Radius"], ["h", "", "uz", "Factor"],
+                  ["cir", "Circle", "ext", "Base"], ["uz", "Unit vector", "ext", "Direction"]]}
+
+
+cs = S.Sim(columns()).run(); tops = [(round(x.bbox()[0][0] + 500), round(x.bbox()[1][2])) for x, _, _ in cs.baked()]
+assert tops == [(0, 1000), (2000, 2000), (6000, 4000), (8000, 5000)], tops
+assert len([p for p in cs.problems() if p.startswith("ERROR")]) == 1
 if len(sys.argv) > 1: S.render(geo, sys.argv[1], size=(900, 700))
 print("검사기 컴포넌트 %d개" % (len(S.COMPS) + len(S.TREE_COMPS)))
 print("ALL OK")
