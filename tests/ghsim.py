@@ -545,7 +545,7 @@ def _extrude(Base, Direction):
         f = []
         for loop in [Base.outer] + Base.holes: f += loop_faces(loop.p, v)
         f += [Base.outer.p, Base.outer.p + v]
-        return {"Extrusion": Mesh(f)}
+        return {"Extrusion": Mesh(f, "holed" if Base.holes else "brep")}
     c = as_curve(Base)
     f = loop_faces(c.p, v) if c.closed else [np.array([c.p[i], c.p[i + 1], c.p[i + 1] + v, c.p[i] + v]) for i in range(len(c.p) - 1)]
     if c.closed: f += [c.p, c.p + v]
@@ -597,8 +597,405 @@ def _sph(**k):
 def _cap(Brep): return {"Brep": Brep}
 
 
-# 트리 접근 컴포넌트 (특별 처리)
-TREE_COMPS = {"Sets/Tree/Merge", "Sets/Tree/Flip Matrix"}
+# ------------------------------------------------------------------ 자주 쓰는 컴포넌트 (이름은 real_catalog_rhino8.txt와 test_ghsim.py가 대조)
+# 실제 기본값을 확신할 수 없는 입력은 NODEF로 두어 "비어 있음" 경고가 나게 한다.
+class Branches(list):
+    """목록 하나에서 가지 여러 개가 나오는 출력 (Partition List)."""
+
+
+def _num1(op):
+    def f(Value): return {"Result": op(as_num(Value))}
+    return f
+
+
+def _sqrt(x):
+    if x < 0: raise Err("음수의 제곱근")
+    return math.sqrt(x)
+
+
+def _power(a, b):
+    try: r = a ** b
+    except (ZeroDivisionError, OverflowError): raise Err("%g의 %g제곱을 계산할 수 없음" % (a, b))
+    if isinstance(r, complex): raise Err("음수의 분수 제곱")
+    return r
+
+
+_VAL = [("Value", "item", NODEF)]
+comp("Maths/Trig/Sine", _VAL, ["Result"])(_num1(math.sin))
+comp("Maths/Trig/Cosine", _VAL, ["Result"])(_num1(math.cos))
+comp("Maths/Trig/Tangent", _VAL, ["Result"])(_num1(math.tan))
+comp("Maths/Operators/Absolute", _VAL, ["Result"])(_num1(abs))
+comp("Maths/Polynomials/Square", _VAL, ["Result"])(_num1(lambda x: x * x))
+comp("Maths/Polynomials/Square Root", _VAL, ["Result"])(_num1(_sqrt))
+comp("Maths/Operators/Power", ABR, ["Result"])(lambda A, B: {"Result": _power(as_num(A), as_num(B))})
+comp("Maths/Util/Minimum", ABR, ["Result"])(lambda A, B: {"Result": min(as_num(A), as_num(B))})
+comp("Maths/Util/Maximum", ABR, ["Result"])(lambda A, B: {"Result": max(as_num(A), as_num(B))})
+comp("Maths/Operators/Gate And", ABR, ["Result"])(lambda A, B: {"Result": as_bool(A) and as_bool(B)})
+comp("Maths/Operators/Gate Not", [("A", "item", NODEF)], ["Result"])(lambda A: {"Result": not as_bool(A)})
+
+
+@comp("Maths/Operators/Negative", _VAL, ["Result"])
+def _neg(Value): return {"Result": Vec(-Value.v) if isinstance(Value, Vec) else -Value if isinstance(Value, np.ndarray) else -as_num(Value)}
+
+
+@comp("Maths/Operators/Integer Division", ABR, ["Result"])
+def _idiv(A, B):
+    a, b = as_int(A), as_int(B)
+    if b == 0: raise Err("0으로 나눔")
+    q = abs(a) // abs(b)
+    return {"Result": q if (a < 0) == (b < 0) else -q}
+
+
+_TWO = [("First Number", "item", NODEF), ("Second Number", "item", NODEF)]
+
+
+def _cmp(o1, f1, o2, f2):
+    def f(**k):
+        a, b = as_num(k["First Number"]), as_num(k["Second Number"]); return {o1: f1(a, b), o2: f2(a, b)}
+    return f
+
+
+for _k, _o1, _f1, _o2, _f2 in (
+        ("Larger Than", "Larger than", lambda a, b: a > b, "… or Equal to", lambda a, b: a >= b),
+        ("Smaller Than", "Smaller than", lambda a, b: a < b, "… or Equal to", lambda a, b: a <= b),
+        ("Equality", "Equality", lambda a, b: a == b, "Inequality", lambda a, b: a != b)):
+    comp("Maths/Operators/" + _k, _TWO, [_o1, _o2])(_cmp(_o1, _f1, _o2, _f2))
+
+
+@comp("Maths/Operators/Mass Addition", [("Input", "list", NODEF)], ["Result", "Partial Results"])
+def _mass(Input):
+    vec = any(isinstance(x, (Vec, np.ndarray)) for x in Input)
+    xs = [as_vec(x) if vec else as_num(x) for x in Input]; acc, out = xs[0], [xs[0]]
+    for x in xs[1:]: acc = acc + x; out.append(acc)
+    wrap = Vec if vec and isinstance(Input[0], Vec) else (lambda x: x)
+    return {"Result": wrap(acc), "Partial Results": [wrap(x) for x in out]}
+
+
+@comp("Maths/Trig/Degrees", [("Radians", "item", NODEF)], ["Degrees"])
+def _deg(Radians): return {"Degrees": math.degrees(as_num(Radians))}
+
+
+@comp("Maths/Util/Pi", [("Factor", "item", 1.0)], ["Output"])
+def _pi(Factor): return {"Output": math.pi * as_num(Factor)}
+
+
+@comp("Maths/Util/Round", [("Number", "item", NODEF)], ["Nearest", "Floor", "Ceiling"])
+def _round(Number):
+    x = as_num(Number); return {"Nearest": int(round(x)), "Floor": int(math.floor(x)), "Ceiling": int(math.ceil(x))}
+
+
+def raw_dom(x): return (x[1], x[2]) if isinstance(x, tuple) and x[0] == "dom" else as_dom(x)
+
+
+@comp("Maths/Domain/Bounds", [("Numbers", "list", NODEF)], ["Domain"])
+def _bounds(Numbers):
+    v = [as_num(x) for x in Numbers]; return {"Domain": ("dom", min(v), max(v))}
+
+
+@comp("Maths/Domain/Deconstruct Domain", [("Domain", "item", NODEF)], ["Start", "End"])
+def _ddom(Domain):
+    a, b = raw_dom(Domain); return {"Start": a, "End": b}
+
+
+@comp("Maths/Domain/Divide Domain", [("Domain", "item", ("dom", 0.0, 1.0)), ("Count", "item", 10)], ["Segments"])
+def _divdom(Domain, Count):
+    a, b = raw_dom(Domain); n = as_int(Count)
+    if n < 1: raise Err("Count < 1")
+    t = [a + (b - a) * i / n for i in range(n + 1)]
+    return {"Segments": [("dom", t[i], t[i + 1]) for i in range(n)]}
+
+
+@comp("Maths/Domain/Remap Numbers", [("Value", "item", NODEF), ("Source", "item", ("dom", 0.0, 1.0)), ("Target", "item", ("dom", 0.0, 1.0))], ["Mapped", "Clipped"])
+def _remap(Value, Source, Target):
+    a, b = raw_dom(Source); c, d = raw_dom(Target)
+    if a == b: raise Err("Source 구간 길이 0")
+    r = c + (as_num(Value) - a) / (b - a) * (d - c)
+    return {"Mapped": r, "Clipped": min(max(r, min(c, d)), max(c, d))}
+
+
+# ---- 목록
+_LST = ("List", "list", NODEF)
+
+
+def _at(i, n, wrap):
+    if n and as_bool(wrap): return i % n
+    if not 0 <= i < n: raise Err("순번 %d 가 목록(%d개) 밖" % (i, n))
+    return i
+
+
+@comp("Sets/List/List Item", [_LST, ("Index", "item", 0), ("Wrap", "item", True)], ["Item"])
+def _litem(List, Index, Wrap): return {"Item": List[_at(as_int(Index), len(List), Wrap)]}
+
+
+@comp("Sets/List/Reverse List", [_LST], ["List"])
+def _lrev(List): return {"List": List[::-1]}
+
+
+@comp("Sets/List/Split List", [_LST, ("Index", "item", NODEF)], ["List A", "List B"])
+def _lsplit(List, Index):
+    i = max(as_int(Index), 0); return {"List A": List[:i], "List B": List[i:]}
+
+
+@comp("Sets/List/Sub List", [_LST, ("Domain", "item", NODEF), ("Wrap", "item", True)], ["List", "Index"])
+def _lsub(List, Domain, Wrap):
+    a, b = (as_int(x) for x in raw_dom(Domain)); n = len(List); st = 1 if b >= a else -1
+    ix = [_at(i, n, True) if as_bool(Wrap) else i for i in range(a, b + st, st) if as_bool(Wrap) or 0 <= i < n]
+    return {"List": [List[i] for i in ix], "Index": ix}
+
+
+@comp("Sets/List/Sort List", [("Keys", "list", NODEF), ("Values A", "list", None)], ["Keys", "Values A"])
+def _lsort(**k):
+    K = [as_num(x) for x in k["Keys"]]; V = k["Values A"]; novals = len(V) == 1 and V[0] is None; o = sorted(range(len(K)), key=lambda i: K[i])
+    if not novals and len(V) != len(K): raise Err("Keys %d개와 Values %d개의 수가 다름" % (len(K), len(V)))
+    return {"Keys": [K[i] for i in o], "Values A": [] if novals else [V[i] for i in o]}
+
+
+@comp("Sets/List/Partition List", [_LST, ("Size", "list", NODEF)], ["Chunks"])
+def _lpart(List, Size):
+    z = [as_int(x) for x in Size]; out, i, j = Branches(), 0, 0
+    if min(z) < 1: raise Err("Size < 1")
+    while i < len(List): n = z[j % len(z)]; out.append(List[i:i + n]); i += n; j += 1
+    return {"Chunks": out}
+
+
+@comp("Sets/Sequence/Cull Pattern", [_LST, ("Cull Pattern", "list", NODEF)], ["List"])
+def _cullp(**k):
+    P = [as_bool(p) for p in k["Cull Pattern"]]; return {"List": [x for i, x in enumerate(k["List"]) if P[i % len(P)]]}
+
+
+@comp("Sets/Sequence/Cull Index", [_LST, ("Indices", "list", NODEF), ("Wrap", "item", True)], ["List"])
+def _culli(List, Indices, Wrap):
+    bad = {_at(as_int(i), len(List), Wrap) for i in Indices}; return {"List": [x for i, x in enumerate(List) if i not in bad]}
+
+
+@comp("Sets/Sequence/Cull Nth", [_LST, ("Cull frequency", "item", NODEF)], ["List"])
+def _culln(**k):
+    n = as_int(k["Cull frequency"])
+    if n < 1: raise Err("Cull frequency < 1")
+    return {"List": [x for i, x in enumerate(k["List"]) if (i + 1) % n]}
+
+
+@comp("Sets/Sequence/Repeat Data", [("Data", "list", NODEF), ("Length", "item", NODEF)], ["Data"])
+def _repeat(Data, Length): return {"Data": [Data[i % len(Data)] for i in range(as_int(Length))]}
+
+
+@comp("Sets/Sequence/Duplicate Data", [("Data", "list", NODEF), ("Number", "item", 2), ("Order", "item", True)], ["Data"])
+def _dup(Data, Number, Order):
+    n = as_int(Number); return {"Data": Data * n if as_bool(Order) else [x for x in Data for _ in range(n)]}
+
+
+# ---- 점·벡터·평면
+@comp("Vector/Point/Distance", [("Point A", "item", NODEF), ("Point B", "item", NODEF)], ["Distance"])
+def _dist(**k): return {"Distance": float(np.linalg.norm(as_pt(k["Point A"]) - as_pt(k["Point B"])))}
+
+
+def _unit(v):
+    L = np.linalg.norm(v)
+    if L < 1e-12: raise Err("벡터 길이 0")
+    return v / L
+
+
+comp("Vector/Vector/Unit Vector", [("Vector", "item", NODEF)], ["Vector"])(lambda Vector: {"Vector": Vec(_unit(as_vec(Vector)))})
+comp("Vector/Vector/Amplitude", [("Vector", "item", NODEF), ("Amplitude", "item", NODEF)], ["Vector"])(
+    lambda Vector, Amplitude: {"Vector": Vec(_unit(as_vec(Vector)) * as_num(Amplitude))})
+comp("Vector/Vector/Vector Length", [("Vector", "item", NODEF)], ["Length"])(lambda Vector: {"Length": float(np.linalg.norm(as_vec(Vector)))})
+_V2 = [("Vector A", "item", NODEF), ("Vector B", "item", NODEF), ("Unitize", "item", False)]
+
+
+def _vv(op):
+    def f(**k):
+        v = op(as_vec(k["Vector A"]), as_vec(k["Vector B"]))
+        if as_bool(k["Unitize"]): v = _unit(v)
+        return {"Vector": Vec(v), "Length": float(np.linalg.norm(v))}
+    return f
+
+
+comp("Vector/Vector/Addition", _V2, ["Vector", "Length"])(_vv(lambda a, b: a + b))
+comp("Vector/Vector/Cross Product", _V2, ["Vector", "Length"])(_vv(np.cross))
+
+
+@comp("Vector/Vector/Dot Product", _V2, ["Dot product"])
+def _dot(**k):
+    a, b = as_vec(k["Vector A"]), as_vec(k["Vector B"])
+    if as_bool(k["Unitize"]): a, b = _unit(a), _unit(b)
+    return {"Dot product": float(a @ b)}
+
+
+comp("Vector/Plane/XZ Plane", [("Origin", "item", np.zeros(3))], ["Plane"])(lambda Origin: {"Plane": Plane(as_pt(Origin), (1, 0, 0), (0, 0, 1))})
+comp("Vector/Plane/YZ Plane", [("Origin", "item", np.zeros(3))], ["Plane"])(lambda Origin: {"Plane": Plane(as_pt(Origin), (0, 1, 0), (0, 0, 1))})
+
+
+@comp("Vector/Plane/Deconstruct Plane", [("Plane", "item", NODEF)], ["Origin", "X-Axis", "Y-Axis", "Z-Axis"])
+def _dpl(**k):
+    P = as_plane(k["Plane"]); return {"Origin": P.o, "X-Axis": Vec(P.x), "Y-Axis": Vec(P.y), "Z-Axis": Vec(P.z)}
+
+
+@comp("Vector/Plane/Plane Offset", [("Base Plane", "item", NODEF), ("Offset", "item", NODEF)], ["Plane"])
+def _ploff(**k):
+    P = as_plane(k["Base Plane"]); return {"Plane": Plane(P.o + P.z * as_num(k["Offset"]), P.x, P.y)}
+
+
+@comp("Vector/Plane/Rotate Plane", [("Plane", "item", NODEF), ("Angle", "item", NODEF)], ["Plane"])
+def _plrot(**k):
+    P = as_plane(k["Plane"]); return {"Plane": P.xf(rot_matrix(P.z, as_num(k["Angle"]), P.o))}
+
+
+# ---- 곡선
+def _circle(P, r):
+    if r <= 0: raise Err("반지름이 0 이하")
+    a = np.arange(72) * 2 * math.pi / 72
+    return Curve(P.to_world(np.c_[r * np.cos(a), r * np.sin(a), np.zeros(72)]), True)
+
+
+@comp("Curve/Primitive/Circle", [("Plane", "item", Plane.world()), ("Radius", "item", 1.0)], ["Circle"])
+def _circ(**k): return {"Circle": _circle(as_plane(k["Plane"]), as_num(k["Radius"]))}
+
+
+@comp("Curve/Primitive/Circle CNR", [("Center", "item", np.zeros(3)), ("Normal", "item", Vec((0, 0, 1))), ("Radius", "item", 1.0)], ["Circle"])
+def _circn(Center, Normal, Radius):
+    z = _unit(as_vec(Normal)); x = perp_to(z); return {"Circle": _circle(Plane(as_pt(Center), x, np.cross(z, x)), as_num(Radius))}
+
+
+def _spline_out(p, closed):
+    c = Curve(p, closed); return {"Curve": c, "Length": c.length(), "Domain": ("dom", 0.0, float(len(c.verts()) - 1))}
+
+
+@comp("Curve/Spline/Interpolate", [("Vertices", "list", NODEF), ("Degree", "item", 3), ("Periodic", "item", False), ("KnotStyle", "item", 0)], ["Curve", "Length", "Domain"])
+def _interp(Vertices, Degree, Periodic, KnotStyle):
+    """점을 모두 지나는 매끈한 3차 곡선 (매듭 간격은 균일, 끝은 자연 조건으로 근사)."""
+    q = np.array([as_pt(v) for v in Vertices]); per = as_bool(Periodic)
+    if len(q) > 2 and np.allclose(q[0], q[-1]): q = q[:-1]; per = True
+    n = len(q)
+    if n < 2: raise Err("점 2개 미만")
+    if n == 2 or as_int(Degree) == 1: return _spline_out(q, per and n > 2)
+    A = np.zeros((n, n)); R = np.zeros((n, 3))
+    for i in range(n):
+        if not per and i in (0, n - 1): A[i, i] = 1; continue
+        A[i, i] += 4; A[i, (i - 1) % n] += 1; A[i, (i + 1) % n] += 1
+        R[i] = 6 * (q[(i + 1) % n] - 2 * q[i] + q[i - 1])
+    m = np.linalg.solve(A, R); out = []; t = np.arange(8)[:, None] / 8.0; u = 1 - t
+    for i in range(n if per else n - 1):
+        j = (i + 1) % n
+        out.append(u * q[i] + t * q[j] + ((u ** 3 - u) * m[i] + (t ** 3 - t) * m[j]) / 6)
+    if not per: out.append(q[-1:])
+    return _spline_out(np.vstack(out), per)
+
+
+@comp("Curve/Spline/Nurbs Curve", [("Vertices", "list", NODEF), ("Degree", "item", 3), ("Periodic", "item", False)], ["Curve", "Length", "Domain"])
+def _nurbs(Vertices, Degree, Periodic):
+    """균일 B-스플라인. 조절점이 모자라면 차수를 낮춘다."""
+    q = np.array([as_pt(v) for v in Vertices]); n = len(q); per = as_bool(Periodic)
+    if n < 2: raise Err("점 2개 미만")
+    d = max(1, min(as_int(Degree), n - 1))
+    if per:
+        q = np.vstack([q, q[:d]]); kn = np.arange(len(q) + d + 1, dtype=float)
+    else:
+        kn = np.r_[np.zeros(d), np.arange(n - d + 1), np.full(d, n - d)].astype(float)
+    a, b = kn[d], kn[len(q)]; out = []
+    for x in np.linspace(a, b, int(b - a) * 8 + 1):
+        s = min(int(np.searchsorted(kn, x, "right")) - 1, len(q) - 1); c = [q[j + s - d].copy() for j in range(d + 1)]
+        for r in range(1, d + 1):
+            for j in range(d, r - 1, -1):
+                lo, hi = kn[j + s - d], kn[j + 1 + s - r]; w = (x - lo) / (hi - lo); c[j] = (1 - w) * c[j - 1] + w * c[j]
+        out.append(c[d])
+    return _spline_out(np.array(out), per)
+
+
+@comp("Curve/Analysis/Curve Middle", [("Curve", "item", NODEF)], ["Midpoint"])
+def _cmid(**k):
+    c = as_curve(k["Curve"]); return {"Midpoint": c.at_param(c.param_at_length(c.length() / 2))[0]}
+
+
+# ---- 면
+def _resample(c, n):
+    L = c.length(); return np.array([c.at_param(c.param_at_length(L * i / n))[0] for i in range(n if c.closed else n + 1)])
+
+
+def _strip(curves):
+    """단면 곡선 사이를 곧은 띠로 잇는다 (실제 Loft의 Normal은 단면 사이도 매끈하게 휜다)."""
+    if len(curves) < 2: raise Err("곡선 2개 미만")
+    if len({c.closed for c in curves}) > 1: raise Err("열린 곡선과 닫힌 곡선이 섞임")
+    if len({len(c.p) for c in curves}) == 1: rows = [c.p for c in curves]
+    else:
+        n = max(len(c.p) for c in curves); rows = [_resample(c, n) for c in curves]
+    m = len(rows[0]); f = []
+    for a, b in zip(rows, rows[1:]):
+        for i in range(m if curves[0].closed else m - 1):
+            j = (i + 1) % m; f.append(np.array([a[i], a[j], b[j], b[i]]))
+    return Mesh(f, "surface")
+
+
+@comp("Surface/Freeform/Loft", [("Curves", "list", NODEF), ("Options", "item", None)], ["Loft"])
+def _loft(Curves, Options): return {"Loft": _strip([as_curve(c) for c in Curves])}
+
+
+@comp("Surface/Freeform/Ruled Surface", [("Curve A", "item", NODEF), ("Curve B", "item", NODEF)], ["Surface"])
+def _ruled(**k): return {"Surface": _strip([as_curve(k["Curve A"]), as_curve(k["Curve B"])])}
+
+
+@comp("Surface/Freeform/4Point Surface", [("Corner A", "item", NODEF), ("Corner B", "item", NODEF), ("Corner C", "item", NODEF), ("Corner D", "item", None)], ["Surface"])
+def _srf4(**k): return {"Surface": Mesh([np.array([as_pt(k["Corner " + c]) for c in "ABCD" if k["Corner " + c] is not None])], "surface")}
+
+
+@comp("Surface/Primitive/Domain Box", [("Base", "item", Plane.world()), ("X", "item", NODEF), ("Y", "item", NODEF), ("Z", "item", NODEF)], ["Box"])
+def _dbox(**k):
+    d = [as_dom(k[a]) for a in "XYZ"]
+    if any(abs(b - a) < 1e-9 for a, b in d): raise Err("두께 0인 상자")
+    return {"Box": box_faces(as_plane(k["Base"]), *(v for q in d for v in q))}
+
+
+@comp("Surface/Analysis/Area", [("Geometry", "item", NODEF)], ["Area", "Centroid"])
+def _area(Geometry):
+    g = Geometry
+    if isinstance(g, Curve):
+        if not g.closed: raise Err("열린 곡선은 넓이가 없음")
+        loops = [(g.p, 1)]
+    elif isinstance(g, Region): loops = [(g.outer.p, 1)] + [(h.p, -1) for h in g.holes]
+    elif isinstance(g, Mesh):
+        if g.kind == "holed": raise Err("구멍 난 입체의 넓이는 검사기가 아직 계산하지 못함")
+        loops = [(f, 1) for f in g.faces]
+    else: raise Err("%s → 넓이 불가" % type(g).__name__)
+    A, C = 0.0, np.zeros(3)
+    for p, s in loops:
+        cr = np.cross(p[1:-1] - p[0], p[2:] - p[0]) / 2; n = cr.sum(0); L = np.linalg.norm(n)
+        if L < 1e-12: continue
+        a = cr @ (n / L); A += s * a.sum(); C += s * (a[:, None] * (p[0] + p[1:-1] + p[2:]) / 3).sum(0)
+    if A < 1e-12: raise Err("넓이 0")
+    return {"Area": float(A), "Centroid": C / A}
+
+
+# ---- 변형
+@comp("Transform/Array/Linear Array", [("Geometry", "item", NODEF), ("Direction", "item", NODEF), ("Count", "item", NODEF)], ["Geometry", "Transform"])
+def _larr(Geometry, Direction, Count):
+    d = as_vec(Direction); Ms = []
+    for i in range(as_int(Count)): M = np.eye(4); M[:3, 3] = d * i; Ms.append(M)
+    return {"Geometry": [_geo_xf(Geometry, M) for M in Ms], "Transform": Ms}
+
+
+@comp("Transform/Euclidean/Mirror", [("Geometry", "item", NODEF), ("Plane", "item", NODEF)], ["Geometry", "Transform"])
+def _mirror(**k):
+    P = as_plane(k["Plane"]); M = np.eye(4); M[:3, :3] -= 2 * np.outer(P.z, P.z); M[:3, 3] = 2 * P.z * (P.z @ P.o)
+    return {"Geometry": _geo_xf(k["Geometry"], M), "Transform": M}
+
+
+@comp("Transform/Euclidean/Rotate Axis", [("Geometry", "item", NODEF), ("Angle", "item", NODEF), ("Axis", "item", NODEF)], ["Geometry", "Transform"])
+def _rotax(Geometry, Angle, Axis):
+    v = as_curve(Axis).verts(); M = rot_matrix(_unit(v[-1] - v[0]), as_num(Angle), v[0]); return {"Geometry": _geo_xf(Geometry, M), "Transform": M}
+
+
+@comp("Transform/Euclidean/Rotate 3D", [("Geometry", "item", NODEF), ("Angle", "item", NODEF), ("Center", "item", np.zeros(3)), ("Axis", "item", Vec((0, 0, 1)))], ["Geometry", "Transform"])
+def _rot3(Geometry, Angle, Center, Axis):
+    M = rot_matrix(_unit(as_vec(Axis)), as_num(Angle), as_pt(Center)); return {"Geometry": _geo_xf(Geometry, M), "Transform": M}
+
+
+@comp("Transform/Affine/Scale NU", [("Geometry", "item", NODEF), ("Plane", "item", Plane.world()), ("Scale X", "item", 1.0), ("Scale Y", "item", 1.0), ("Scale Z", "item", 1.0)], ["Geometry", "Transform"])
+def _snu(**k):
+    W = as_plane(k["Plane"]).matrix(); M = W @ np.diag([as_num(k["Scale " + a]) for a in "XYZ"] + [1.0]) @ np.linalg.inv(W)
+    return {"Geometry": _geo_xf(k["Geometry"], M), "Transform": M}
+
+
+# 트리 접근 컴포넌트 (특별 처리): 이름 → 입력 이름들
+TREE_COMPS = {"Sets/Tree/Merge": ["Data 1", "Data 2"], "Sets/Tree/Flip Matrix": ["Data"], "Sets/Tree/Graft Tree": ["Tree"], "Sets/Tree/Flatten Tree": ["Tree"]}
 
 
 # ------------------------------------------------------------------ 데이터 트리 실행
@@ -614,6 +1011,8 @@ def flatten(tree):
 
 
 def run_tree_comp(key, ins):
+    if key == "Sets/Tree/Graft Tree": return {"Tree": graft(ins.get("Tree", {}))}
+    if key == "Sets/Tree/Flatten Tree": return {"Tree": flatten(ins.get("Tree", {}))}
     if key == "Sets/Tree/Merge":
         out = OrderedDict()
         for name in ("Data 1", "Data 2"):
@@ -670,7 +1069,9 @@ def run_comp(key, ins_spec, outs, f, trees, msgs):
             for i, r in enumerate(res):
                 if r is None: continue
                 v = r.get(o)
-                if isinstance(v, list):
+                if isinstance(v, Branches):
+                    for j, sub in enumerate(v): out[o][path + ((i,) if n_it > 1 else ()) + (j,)] = list(sub)
+                elif isinstance(v, list):
                     p = path + (i,) if n_it > 1 else path
                     out[o].setdefault(p, []).extend(v)
                 elif v is not None:
@@ -748,12 +1149,11 @@ class Sim(object):
                 ins, outs, f = COMPS[key]
                 self.out[nid] = run_comp(key, ins, outs, f, trees, msgs)
             else:
-                msgs.append(("error", "검사기에 없는 컴포넌트 %s" % key)); self.out[nid] = {}
+                msgs.append(("error", "검사기가 아직 계산하지 못하는 컴포넌트예요: %s (정의가 틀렸다는 뜻은 아니에요)" % key)); self.out[nid] = {}
         return self
 
     def in_name(self, key, ref):
-        ins = COMPS[key][0] if key in COMPS else [("Data 1",), ("Data 2",)] if key.endswith("Merge") else [("Data",)]
-        names = [i[0] for i in ins]
+        names = [i[0] for i in COMPS[key][0]] if key in COMPS else TREE_COMPS.get(key, [])
         i = B.match_param([(n, n) for n in names], ref)
         return names[i] if i is not None else ref
 

@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+"""검사기(ghsim) 컴포넌트 시험: 이름·입출력을 Rhino 8 실제 목록과 대조하고, 값을 손으로 구한 답과 맞춘다."""
+import math, os, sys
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import check_examples_real as CR
+import ghsim as S
+
+REAL = {e["key"]: e for e in CR.load(os.path.join(HERE, "real_catalog_rhino8.txt"))}
+
+# 1. 검사기의 모든 컴포넌트가 실제 목록과 같은 이름·순서·목록 여부를 쓴다
+for key, (ins, outs, _) in S.COMPS.items():
+    assert key in REAL, "실제 목록에 없음: " + key
+    assert [(n, a) for n, a, _ in ins] == [(i[0], i[3]) for i in REAL[key]["inputs"]], "입력이 다름: " + key
+    assert outs == [o[0] for o in REAL[key]["outputs"]], "출력이 다름: " + key
+for key, ins in S.TREE_COMPS.items():
+    assert set(ins) <= {i[0] for i in REAL[key]["inputs"]}, "입력이 다름: " + key
+
+
+def run(key, **kw):
+    """컴포넌트 하나 계산. 입력은 이름=목록(가지 1개). 돌려주는 값: ({출력: [가지 목록]}, 메시지)"""
+    ins, outs, f = S.COMPS[key]
+    names = {n.replace(" ", "_").replace("-", "_"): n for n, _, _ in ins}
+    msgs = []
+    out = S.run_comp(key, ins, outs, f, {names[k]: {(0,): v} for k, v in kw.items()}, msgs)
+    return {o: list(t.values()) for o, t in out.items()}, msgs
+
+
+def eq(key, out, want, **kw):
+    r, msgs = run(key, **kw)
+    assert not msgs, (key, msgs)
+    got = r[out]
+    assert len(got) == len(want) and all(len(a) == len(b) and all(np.allclose(getattr(x, "v", x), y) for x, y in zip(a, b)) for a, b in zip(got, want)), (key, got, want)
+
+
+def fails(key, **kw):
+    assert any(lv == "error" for lv, _ in run(key, **kw)[1]), key + ": 오류가 나야 함"
+
+
+# 2. 수·구간
+eq("Maths/Trig/Sine", "Result", [[0, 1]], Value=[0, math.pi / 2])
+eq("Maths/Operators/Power", "Result", [[8]], A=[2], B=[3])
+fails("Maths/Operators/Power", A=[0], B=[-1]); fails("Maths/Operators/Power", A=[-8], B=[0.5]); fails("Maths/Polynomials/Square Root", Value=[-1])
+eq("Maths/Operators/Integer Division", "Result", [[-3]], A=[-7], B=[2])
+eq("Maths/Operators/Larger Than", "… or Equal to", [[False, True, True]], First_Number=[1, 2, 3], Second_Number=[2])
+eq("Maths/Operators/Mass Addition", "Partial Results", [[1, 3, 6]], Input=[1, 2, 3])
+eq("Maths/Domain/Remap Numbers", "Mapped", [[-1, 0, 3]], Value=[0, 5, 20], Source=[("dom", 0, 10)], Target=[("dom", -1, 1)])
+eq("Maths/Domain/Remap Numbers", "Clipped", [[1]], Value=[20], Source=[("dom", 0, 10)], Target=[("dom", -1, 1)])
+fails("Maths/Domain/Remap Numbers", Value=[1], Source=[("dom", 2, 2)])
+r, _ = run("Maths/Domain/Bounds", Numbers=[3, -1, 2]); assert r["Domain"] == [[("dom", -1, 3)]]
+r, _ = run("Maths/Domain/Divide Domain", Domain=[("dom", 0, 4)], Count=[2]); assert r["Segments"] == [[("dom", 0, 2), ("dom", 2, 4)]]
+
+# 3. 목록
+L = [10, 11, 12, 13, 14]
+eq("Sets/List/List Item", "Item", [[10, 14, 10]], List=L, Index=[0, -1, 5])
+fails("Sets/List/List Item", List=L, Index=[5], Wrap=[False])
+eq("Sets/List/Partition List", "Chunks", [[10, 11], [12, 13], [14]], List=L, Size=[2])
+eq("Sets/List/Split List", "List B", [[13, 14]], List=L, Index=[3])
+eq("Sets/List/Sub List", "List", [[11, 12, 13]], List=L, Domain=[("dom", 1, 3)])
+eq("Sets/Sequence/Cull Pattern", "List", [[10, 12, 14]], List=L, Cull_Pattern=[True, False])
+eq("Sets/Sequence/Cull Index", "List", [[11, 12, 13]], List=L, Indices=[0, -1])
+eq("Sets/Sequence/Cull Nth", "List", [[10, 12, 14]], List=L, Cull_frequency=[2])
+eq("Sets/Sequence/Repeat Data", "Data", [[1, 2, 1]], Data=[1, 2], Length=[3])
+eq("Sets/Sequence/Duplicate Data", "Data", [[1, 2, 1, 2]], Data=[1, 2])
+eq("Sets/Sequence/Duplicate Data", "Data", [[1, 1, 2, 2]], Data=[1, 2], Order=[False])
+p3 = [np.array([i, 0.0, 0.0]) for i in range(3)]
+eq("Sets/List/Sort List", "Values A", [[p3[1], p3[2], p3[0]]], Keys=[9, 1, 5], Values_A=p3)
+eq("Sets/List/Sort List", "Values A", [[p3[0]]], Keys=[9], Values_A=p3[:1])
+eq("Sets/List/Sort List", "Keys", [[1, 5, 9]], Keys=[9, 1, 5])
+assert S.run_tree_comp("Sets/Tree/Graft Tree", {"Tree": {(0,): [1, 2]}})["Tree"] == {(0, 0): [1], (0, 1): [2]}
+
+# 4. 벡터·평면·변형
+X, Y, Z = (S.Vec(v) for v in np.eye(3)); o = np.zeros(3); a = np.array([1.0, 2.0, 3.0])
+eq("Vector/Vector/Cross Product", "Vector", [[(0, 0, 1)]], Vector_A=[X], Vector_B=[Y])
+eq("Vector/Vector/Amplitude", "Vector", [[(0, 5, 0)]], Vector=[Y], Amplitude=[5]); fails("Vector/Vector/Amplitude", Vector=[S.Vec(o)], Amplitude=[5])
+r, _ = run("Vector/Plane/XZ Plane"); assert np.allclose(r["Plane"][0][0].z, (0, -1, 0))
+eq("Transform/Array/Linear Array", "Geometry", [[(1, 2, 3), (3, 2, 3)]], Geometry=[a], Direction=[S.Vec((2, 0, 0))], Count=[2])
+eq("Transform/Euclidean/Mirror", "Geometry", [[(1, 2, -3)]], Geometry=[a], Plane=[S.Plane.world()])
+eq("Transform/Euclidean/Rotate 3D", "Geometry", [[(-2, 1, 3)]], Geometry=[a], Angle=[math.pi / 2])
+eq("Transform/Affine/Scale NU", "Geometry", [[(1, 4, 9)]], Geometry=[a], Scale_Y=[2], Scale_Z=[3])
+
+# 5. 곡선·면
+c = run("Curve/Primitive/Circle", Radius=[1000])[0]["Circle"][0][0]
+assert abs(c.length() / (2000 * math.pi) - 1) < 1e-3
+A = run("Surface/Analysis/Area", Geometry=[c])[0]; assert abs(A["Area"][0][0] / (1e6 * math.pi) - 1) < 2e-3 and np.allclose(A["Centroid"][0][0], 0, atol=1e-6)
+hole = S.Curve([(2, 2, 0), (4, 2, 0), (4, 4, 0), (2, 4, 0)], True); sq = S.Curve([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)], True)
+eq("Surface/Analysis/Area", "Area", [[96]], Geometry=[S.Region(sq, [hole])])
+eq("Surface/Analysis/Area", "Area", [[3]], Geometry=[S.Curve([(0, 0, 0), (2, 0, 0), (2, 1, 0), (1, 1, 0), (1, 2, 0), (0, 2, 0)], True)])  # 오목한 ㄱ자
+P = [np.array(p, float) for p in ((0, 0, 0), (1, 1, 0), (2, 0, 0), (3, 1, 0))]
+for per in (False, True):  # 보간 곡선은 모든 점을 지난다
+    v = run("Curve/Spline/Interpolate", Vertices=P, Periodic=[per])[0]["Curve"][0][0].verts()
+    assert all(np.linalg.norm(v - p, axis=1).min() < 1e-9 for p in P)
+v = run("Curve/Spline/Nurbs Curve", Vertices=P)[0]["Curve"][0][0].verts()  # 3차·점 4개 = 베지에
+assert np.allclose([v[0], v[len(v) // 2], v[-1]], [P[0], (P[0] + 3 * P[1] + 3 * P[2] + P[3]) / 8, P[3]])
+v = run("Curve/Spline/Nurbs Curve", Vertices=P, Periodic=[True])[0]["Curve"][0][0]; assert v.closed
+up = sq.xf(S.rot_matrix((0, 0, 1), 0, o)); up.p = up.p + (0, 0, 5)
+eq("Surface/Analysis/Area", "Area", [[200]], Geometry=run("Surface/Freeform/Loft", Curves=[sq, up])[0]["Loft"][0])
+fails("Surface/Freeform/Loft", Curves=[sq]); fails("Surface/Freeform/Loft", Curves=[sq, S.Curve([(0, 0, 9), (1, 0, 9)])])
+
+
+# 6. 한 정의로 이어서: 물결 지붕 (구간 → 사인 → 점 → 보간 곡선 → 이동 → 로프트)
+def wave_roof():
+    n = lambda i, c, **k: dict(id=i, component=c, group="g", nickname=i, **k)
+    return {"title": "물결 지붕", "summary": "", "notes": "", "groups": [{"id": "g", "label": "g", "note": ""}], "nodes": [
+        n("len", "Params/Input/Number Slider", slider=[5000, 30000, 12000]), n("amp", "Params/Input/Number Slider", slider=[0, 3000, 900]),
+        n("two", "Params/Input/Panel", text="2"), n("cnt", "Params/Input/Panel", text="24"), n("rows", "Params/Input/Panel", text="7"), n("gap", "Params/Input/Panel", text="1500"),
+        n("t", "Sets/Sequence/Range"), n("pi", "Maths/Util/Pi"), n("rad", "Maths/Operators/Multiplication"), n("sin", "Maths/Trig/Sine"),
+        n("x", "Maths/Operators/Multiplication"), n("z", "Maths/Operators/Multiplication"), n("pt", "Vector/Point/Construct Point"),
+        n("crv", "Curve/Spline/Interpolate"), n("ser", "Sets/Sequence/Series"), n("uy", "Vector/Vector/Unit Y"), n("mv", "Transform/Euclidean/Move"),
+        n("loft", "Surface/Freeform/Loft", bake=True, material="wood")],
+        "wires": [["cnt", "", "t", "Steps"], ["two", "", "pi", "Factor"], ["t", "Range", "rad", "A"], ["pi", "Output", "rad", "B"], ["rad", "Result", "sin", "Value"],
+                  ["t", "Range", "x", "A"], ["len", "", "x", "B"], ["sin", "Result", "z", "A"], ["amp", "", "z", "B"], ["x", "Result", "pt", "X coordinate"], ["z", "Result", "pt", "Z coordinate"],
+                  ["pt", "Point", "crv", "Vertices"], ["rows", "", "ser", "Count"], ["gap", "", "ser", "Step"], ["ser", "Series", "uy", "Factor"],
+                  ["crv", "Curve", "mv", "Geometry"], ["uy", "Unit vector", "mv", "Motion"], ["mv", "Geometry", "loft", "Curves"]]}
+
+
+g = S.B.normalize_graph(wave_roof())
+assert S.B.validate_graph(g, S.B.CatalogIndex(list(REAL.values()))) == []
+s = S.Sim(g).run(); assert not s.problems(), s.problems()
+geo = s.baked(); assert len(geo) == 1
+lo, hi = geo[0][0].bbox(); assert np.allclose(lo, (0, 0, -900), atol=5) and np.allclose(hi, (12000, 9000, 900), atol=5), (lo, hi)
+if len(sys.argv) > 1: S.render(geo, sys.argv[1], size=(900, 700))
+print("검사기 컴포넌트 %d개" % (len(S.COMPS) + len(S.TREE_COMPS)))
+print("ALL OK")
