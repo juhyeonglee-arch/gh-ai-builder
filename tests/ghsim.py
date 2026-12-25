@@ -1028,9 +1028,26 @@ def run_tree_comp(key, ins):
         return {"Data": out}
 
 
+# 목록(가지)으로 나가는 출력. 나머지는 한 번 계산에 값 하나 (test_ghsim.py가 실제 목록과 대조).
+LIST_OUTS = {
+    "Sets/Sequence/Series": ["Series"], "Sets/Sequence/Range": ["Range"], "Sets/Sequence/Cull Pattern": ["List"], "Sets/Sequence/Cull Index": ["List"],
+    "Sets/Sequence/Cull Nth": ["List"], "Sets/Sequence/Repeat Data": ["Data"], "Sets/Sequence/Duplicate Data": ["Data"],
+    "Sets/List/Shift List": ["List"], "Sets/List/Dispatch": ["List A", "List B"], "Sets/List/Reverse List": ["List"], "Sets/List/Split List": ["List A", "List B"],
+    "Sets/List/Sub List": ["List", "Index"], "Sets/List/Sort List": ["Keys", "Values A"], "Sets/List/Partition List": ["Chunks"],
+    "Maths/Operators/Mass Addition": ["Partial Results"], "Maths/Domain/Divide Domain": ["Segments"],
+    "Curve/Util/Explode": ["Segments", "Vertices"], "Curve/Division/Divide Curve": ["Points", "Tangents", "Parameters"],
+    "Curve/Division/Divide Length": ["Points", "Tangents", "Parameters"], "Curve/Division/Shatter": ["Segments"],
+    "Intersect/Shape/Region Union": ["Result"], "Surface/Freeform/Boundary Surfaces": ["Surfaces"], "Surface/Freeform/Pipe": ["Pipe"],
+    "Transform/Array/Linear Array": ["Geometry", "Transform"]}
+
+
+def path_text(p): return "{%s}" % ";".join(map(str, p))
+
+
 def run_comp(key, ins_spec, outs, f, trees, msgs):
-    """trees: name → OrderedDict(path → list)."""
-    tr = {}
+    """trees: name → OrderedDict(path → list).
+    계산에 실패한 자리는 그래스호퍼처럼 빈 값(None)으로 남겨 뒤 항목의 순번이 밀리지 않게 한다."""
+    tr = {}; given = {n for n, t in trees.items() if t and any(len(v) for v in t.values())}
     for name, acc, default in ins_spec:
         t = trees.get(name)
         if not t or all(len(v) == 0 for v in t.values()):
@@ -1045,40 +1062,47 @@ def run_comp(key, ins_spec, outs, f, trees, msgs):
     master = next(n for n, a, d in ins_spec if len(tr[n]) == nb)
     mpaths = list(tr[master].keys())
     out = {o: OrderedDict() for o in outs}
-    nerr = 0
+    nerr = nskip = 0
     for b in range(nb):
         path = mpaths[b]
         br = {}
         for name, acc, d in ins_spec:
             vals = list(tr[name].values()); br[name] = vals[min(b, len(vals) - 1)]
         items = [n for n, a, d in ins_spec if a == "item"]
-        if any(len(br[n]) == 0 for n in br): continue
+        if any(len(br[n]) == 0 for n in br):  # 빈 가지도 자리는 남긴다
+            for o in outs: out[o].setdefault(path, [])
+            continue
+        for name, acc, d in ins_spec:
+            # 목록을 옮기기만 하는 Sets 컴포넌트는 빈 값도 그대로 옮긴다. 계산에 쓰는 목록에서는 빼고 알린다.
+            if acc == "list" and name in given and not (key.startswith("Sets/") and name in ("List", "Data", "Values A")):
+                keep = [x for x in br[name] if x is not None]; nskip += len(br[name]) - len(keep); br[name] = keep
         n_it = max([len(br[n]) for n in items] or [1])
         res = []
         for i in range(n_it):
             kw = {}
             for name, acc, d in ins_spec:
                 kw[name] = br[name] if acc == "list" else br[name][min(i, len(br[name]) - 1)]
+            if any(name in given and (kw[name] is None if acc == "item" else not kw[name]) for name, acc, d in ins_spec):
+                res.append(None); continue
             try:
                 res.append(call(f, kw))
             except Err as ex:
                 nerr += 1
-                if nerr <= 3: msgs.append(("error", str(ex)))
+                if nerr <= 3: msgs.append(("error", str(ex) + (" [가지 %s의 %d번 항목]" % (path_text(path), i) if nb > 1 or n_it > 1 else "")))
                 res.append(None)
         for o in outs:
             for i, r in enumerate(res):
-                if r is None: continue
-                v = r.get(o)
+                if r is None: v = [] if o in LIST_OUTS.get(key, ()) else None
+                else: v = r.get(o)
                 if isinstance(v, Branches):
                     for j, sub in enumerate(v): out[o][path + ((i,) if n_it > 1 else ()) + (j,)] = list(sub)
                 elif isinstance(v, list):
                     p = path + (i,) if n_it > 1 else path
                     out[o].setdefault(p, []).extend(v)
-                elif v is not None:
-                    out[o].setdefault(path, []).append(v)
                 else:
-                    out[o].setdefault(path, [])
+                    out[o].setdefault(path, []).append(v)
     if nerr > 3: msgs.append(("error", "… 외 %d건 더" % (nerr - 3)))
+    if nskip: msgs.append(("warning", "목록 입력의 빈 값 %d개를 빼고 계산함 (앞 단계에서 계산에 실패한 자리)" % nskip))
     return out
 
 
@@ -1174,7 +1198,7 @@ class Sim(object):
         o = self.out.get(nid, {})
         if not o: return []
         t = o[out] if out else next(iter(o.values()))
-        return [x for v in t.values() for x in v]
+        return [x for v in t.values() for x in v if x is not None]
 
     def problems(self):
         r = []
