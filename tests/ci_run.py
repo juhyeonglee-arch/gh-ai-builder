@@ -4,7 +4,7 @@
 사용: python tests/ci_run.py [--out 결과폴더] [--no-render]
 
 하는 일
- 1. 빌더 순수 로직 시험 (tests/test_logic.py)
+ 1. 빌더 순수 로직 시험 (tests/test_logic.py)과 검사기 컴포넌트 시험 (tests/test_ghsim.py)
  2. 예제 JSON 전부를 Rhino 8 실제 컴포넌트 목록과 맞춰 보기 (이름 오류 0개여야 통과)
  3. 예제 생성 스크립트를 다시 돌려 커밋된 JSON과 똑같은지 보기 (JSON 손수정 방지)
  4. 그래스호퍼 흉내 검사기(ghsim)로 예제 전부 계산 (ERROR 0개, Bake 결과 1개 이상)
@@ -41,6 +41,8 @@ def py(*a, cwd=None):
 # 1. 순수 로직
 r = py(os.path.join(HERE, "test_logic.py"))
 step("빌더 로직 시험", r.returncode == 0 and "ALL OK" in r.stdout, (r.stdout + r.stderr).strip().splitlines()[-1] if (r.stdout + r.stderr).strip() else "")
+r = py(os.path.join(HERE, "test_ghsim.py"))
+step("검사기 컴포넌트 시험", r.returncode == 0 and "ALL OK" in r.stdout, (r.stdout + r.stderr).strip().splitlines()[-1] if (r.stdout + r.stderr).strip() else "")
 
 # 2. 실제 컴포넌트 이름 검사
 import check_examples_real as CR
