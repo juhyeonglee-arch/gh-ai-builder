@@ -73,4 +73,20 @@ assert c.result()=={"a":1} and c.usage["output_tokens"]==9
 c2 = m.StreamCollector(); c2.feed('data: {"type":"message_delta","delta":{"stop_reason":"refusal"}}')
 try: c2.result(); raise SystemExit("should fail")
 except RuntimeError as e: print("refusal ok:", e)
+# 슬라이더 값: 사용자가 바꾼 값과 범위가 [지금 정의 JSON 복사] → 붙여 넣기를 거쳐도 그대로다
+class Fake(object):
+    def __init__(self, **k): self.__dict__.update(k)
+def fake_obj(type_name, **k): return Fake(GetType=lambda: Fake(Name=type_name), InstanceGuid=type_name, **k)
+had = getattr(m, "System", None); m.System = Fake(Convert=Fake(ToDouble=float))
+b = m.Builder(idx)
+b.graph = m.parse_pasted('{"title":"t","nodes":[{"id":"a","component":"Params/Input/Number Slider","slider":[0,10,5]},'
+                         '{"id":"c","component":"Params/Input/Number Slider","slider":[1,20,8],"int":true}],"wires":[]}')
+assert [n["slider_value"] for n in b.graph["nodes"]] == [5, 8] and b.graph["nodes"][1]["slider_integer"] is True
+b.objs = {"a": fake_obj("GH_NumberSlider", Slider=Fake(Value=42, Minimum=0, Maximum=50)), "c": fake_obj("GH_NumberSlider", Slider=Fake(Value=12, Minimum=1, Maximum=20))}
+back = m.parse_pasted(json.dumps(b.snapshot(Fake(FindObject=lambda guid, top: True))))["nodes"]
+m.System = had
+assert [m.sanitize_slider(n)[:4] for n in back] == [(0, 50, 42, False), (1, 20, 12, True)], back
+# v0.9가 복사한 JSON은 두 표기를 함께 담고 있다: slider_value가 바뀐 값
+old = m.normalize_graph({"nodes": [{"id": "a", "slider": [0, 10, 5], "slider_min": 0, "slider_max": 10, "slider_value": 7}]})["nodes"][0]
+assert old["slider_value"] == 7 and "slider" not in old
 print("ALL OK")

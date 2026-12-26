@@ -19,7 +19,7 @@ import re
 import threading
 import traceback
 
-VERSION = "0.9"
+VERSION = "0.9.1"
 MODEL = "claude-opus-5-5"
 EFFORT = "medium"
 API_URL = "https://api.anthropic.com/v1/messages"
@@ -248,10 +248,15 @@ def normalize_graph(g):
     for n in g.get("nodes", []):
         m = dict(NODE_DEFAULTS)
         m.update(n)
-        if "slider" in n and isinstance(n["slider"], list):   # 줄임 표기 [min, max, value]
-            m["slider_min"], m["slider_max"], m["slider_value"] = n["slider"][:3]
-        if "int" in n:
-            m["slider_integer"] = bool(n["int"])
+        # 줄임 표기는 풀어서 한 벌만 남긴다. 두 벌이 남으면 [지금 정의 JSON 복사]가 새 값과 옛 값을 함께 담게 된다.
+        short = m.pop("slider", None)
+        if isinstance(short, list) and "slider_value" not in n:   # [min, max, value]
+            m["slider_min"], m["slider_max"], m["slider_value"] = short[:3]
+        # slider_value가 같이 있으면 v0.9가 복사한 JSON이고, 그쪽이 사용자가 바꾼 값이다
+        if "int" in m:
+            integer = bool(m.pop("int"))
+            if "slider_integer" not in n:
+                m["slider_integer"] = integer
         nodes.append(m)
     g["nodes"] = nodes
     wires = []
@@ -727,7 +732,9 @@ class Builder(object):
             tn = o.GetType().Name
             try:
                 if tn == "GH_NumberSlider":
-                    n["slider_value"] = float(System.Convert.ToDouble(o.Slider.Value))
+                    for k, v in (("slider_value", o.Slider.Value), ("slider_min", o.Slider.Minimum),
+                                 ("slider_max", o.Slider.Maximum)):   # 범위도 사용자가 바꿨을 수 있다
+                        n[k] = float(System.Convert.ToDouble(v))
                 elif tn == "GH_Panel":
                     n["text"] = str(o.UserText)
                 elif tn == "GH_BooleanToggle":

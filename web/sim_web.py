@@ -56,12 +56,12 @@ def run(text, overrides_json="{}"):
     raw = _raw(text)
     if not isinstance(raw, dict) or "nodes" not in raw: raise ValueError("그래프 JSON이 아니에요 (nodes가 없어요)")
     ov = json.loads(overrides_json or "{}")
-    for n in raw.get("nodes", []):
+    g = B.parse_pasted(json.dumps(raw))
+    for n in g["nodes"]:
         if n.get("id") in ov:
             c = n.get("component", "")
-            if "Number Slider" in c: n["slider"][2] = float(ov[n["id"]])
+            if "Number Slider" in c: n["slider_value"] = float(ov[n["id"]])
             elif "Boolean Toggle" in c: n["toggle"] = bool(ov[n["id"]])
-    g = B.parse_pasted(json.dumps(raw))
     names = sorted(set(B.validate_graph(g, _IDX))) if _IDX is not None else []
     sim = S.Sim(g).run()
 

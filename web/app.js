@@ -181,7 +181,12 @@ $('shot').onclick = () => { const a = document.createElement('a'); a.href = canv
 $('copy').onclick = async () => {
   try {
     const g = JSON.parse(srcText.trim().replace(/^```(json)?|```$/g, ''));
-    for (const n of g.nodes || []) if (n.id in overrides) { if (n.slider) n.slider[2] = overrides[n.id]; else if ('toggle' in n) n.toggle = overrides[n.id]; }
+    for (const n of g.nodes || []) if (n.id in overrides) {
+      const v = overrides[n.id];
+      if (typeof v === 'boolean') { n.toggle = v; continue; }
+      if (n.slider) n.slider[2] = v;                                    // 줄임 표기 [min, max, value]
+      if (!n.slider || 'slider_value' in n) n.slider_value = v;         // 빌더의 [지금 정의 JSON 복사]가 쓰는 표기
+    }
     await navigator.clipboard.writeText(JSON.stringify(g, null, 1)); setStatus('지금 값이 담긴 JSON을 복사했어요. 빌더에 붙여 넣으세요.');
   } catch (e) { setStatus('복사하지 못했어요: ' + e.message, true); }
 };
