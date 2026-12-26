@@ -52,6 +52,34 @@ const expect = JSON.parse(process.env.EXPECT || '{}'); // {"08": 80081}
     console.log(rows.at(-1));
     await pg.close();
   }
+  // 빌더가 복사한 표기(slider_value)의 JSON도 슬라이더를 움직이고, 그 값이 'JSON 복사'에 담겨야 한다
+  {
+    let note = '';
+    try {
+      await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base.slice(0, -1) });
+      const pg = await ctx.newPage(); await pg.goto(base + '?ex=01');
+      await pg.waitForFunction(() => window.__result, null, { timeout: 300000 });
+      const want = await pg.evaluate(() => {
+        const g = JSON.parse(document.getElementById('txt').value); let first = null;
+        for (const n of g.nodes) if (n.slider) {
+          [n.slider_min, n.slider_max, n.slider_value] = n.slider; n.slider_integer = !!n.int; delete n.slider; delete n.int; first = first || n;
+        }
+        document.getElementById('txt').value = JSON.stringify(g); window.__result = null; document.getElementById('go').click();
+        return { id: first.id, v: first.slider_max };
+      });
+      const done = () => pg.waitForFunction(() => window.__result, null, { timeout: 60000 }).then(() => pg.evaluate(() => window.__result));
+      let r = await done(); if (r.error) throw new Error(r.error);
+      await pg.evaluate((v) => { window.__result = null; const e = document.querySelector('#sliders input[type=number]'); e.value = v; e.dispatchEvent(new Event('change')); }, want.v);
+      r = await done(); if (r.error) throw new Error(r.error);
+      await pg.bringToFront(); await pg.click('#copy');
+      await pg.waitForFunction(() => /복사/.test(document.getElementById('status').textContent), null, { timeout: 10000 });
+      const got = JSON.parse(await pg.evaluate(() => navigator.clipboard.readText())).nodes.find(n => n.id === want.id).slider_value;
+      if (got !== want.v) note = `복사된 값 ${got}, 기대값 ${want.v}`;
+      await pg.close();
+    } catch (er) { note = String(er).slice(0, 200).replace(/\n/g, ' '); }
+    if (note) failed++;
+    rows.push(`| 슬라이더 값 바꾸고 JSON 복사 | ${note ? '❌' : '✅'} | - | - | - | ${note} |`); console.log(rows.at(-1));
+  }
   const md = `## 웹 미리보기 확인 — ${failed ? '실패 있음 ❌' : '모두 통과 ✅'}\n\n| 예제 | 결과 | Bake | 계산(초) | 전체(초) | 메모 |\n|---|---|---|---|---|---|\n${rows.join('\n')}\n`;
   fs.writeFileSync(path.join(out, 'web_summary.md'), md); console.log(md);
   await b.close(); srv.close(); process.exit(failed ? 1 : 0);
