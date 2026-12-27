@@ -64,7 +64,8 @@ const expect = JSON.parse(process.env.EXPECT || '{}'); // {"08": 80081}
         for (const n of g.nodes) if (n.slider) {
           [n.slider_min, n.slider_max, n.slider_value] = n.slider; n.slider_integer = !!n.int; delete n.slider; delete n.int; first = first || n;
         }
-        document.getElementById('txt').value = JSON.stringify(g); window.__result = null; document.getElementById('go').click();
+        // 대화 답변을 통째로 붙여 넣은 것처럼 앞뒤에 설명을 둔다
+        document.getElementById('txt').value = '고친 정의예요.\n```json\n' + JSON.stringify(g) + '\n```\n붙여 넣어 보세요.'; window.__result = null; document.getElementById('go').click();
         return { id: first.id, v: first.slider_max };
       });
       const done = () => pg.waitForFunction(() => window.__result, null, { timeout: 60000 }).then(() => pg.evaluate(() => window.__result));
@@ -78,7 +79,7 @@ const expect = JSON.parse(process.env.EXPECT || '{}'); // {"08": 80081}
       await pg.close();
     } catch (er) { note = String(er).slice(0, 200).replace(/\n/g, ' '); }
     if (note) failed++;
-    rows.push(`| 슬라이더 값 바꾸고 JSON 복사 | ${note ? '❌' : '✅'} | - | - | - | ${note} |`); console.log(rows.at(-1));
+    rows.push(`| 설명 섞인 JSON 붙여 넣기, 슬라이더 바꾸고 JSON 복사 | ${note ? '❌' : '✅'} | - | - | - | ${note} |`); console.log(rows.at(-1));
   }
   const md = `## 웹 미리보기 확인 — ${failed ? '실패 있음 ❌' : '모두 통과 ✅'}\n\n| 예제 | 결과 | Bake | 계산(초) | 전체(초) | 메모 |\n|---|---|---|---|---|---|\n${rows.join('\n')}\n`;
   fs.writeFileSync(path.join(out, 'web_summary.md'), md); console.log(md);
