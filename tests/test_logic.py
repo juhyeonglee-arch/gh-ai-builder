@@ -89,4 +89,12 @@ assert [m.sanitize_slider(n)[:4] for n in back] == [(0, 50, 42, False), (1, 20, 
 # v0.9가 복사한 JSON은 두 표기를 함께 담고 있다: slider_value가 바뀐 값
 old = m.normalize_graph({"nodes": [{"id": "a", "slider": [0, 10, 5], "slider_min": 0, "slider_max": 10, "slider_value": 7}]})["nodes"][0]
 assert old["slider_value"] == 7 and "slider" not in old
+# 붙여 넣기: 대화 답변을 통째로 넣어도 정의를 찾고, 못 읽으면 까닭을 말한다
+J = '{"title":"중괄호 {} 와 쉼표 ,] 가 든 제목","nodes":[{"id":"a","component":"Params/Input/Number Slider","slider":[0,10,5]}],"wires":[]}'
+for t in (J, "```json\n" + J + "\n```", u"고친 {정의}예요:\n```json\n" + J + u"\n```\n[새로 만들기]를 누르세요. {끝}", u"\ufeff" + J, J.replace('],"wires"', ',\n ],"wires"'), u"설명\n" + J.replace("[]}", "[],}") + u"\n끝 }"):
+    p = m.parse_pasted(t); assert p["title"].endswith(u"제목") and ",]" in p["title"] and p["nodes"][0]["slider_value"] == 5, t
+for t in ("", u"세로 루버 벽을 만들어 줘", u"간격은 {300}으로", None): assert m.parse_pasted(t) is None, t
+for t, why in ((J[:-20], u"끊겼"), (u"설명\n" + J[:60], u"끊겼"), (J + "\n" + J, u"2개"), ("{}", "nodes"), (J.replace('"id":"a",', '"id":"a"'), u"1번째 줄"), (J[30:], u"시작")):
+    try: m.parse_pasted(t); raise SystemExit("should fail: " + t)
+    except ValueError as e: assert why in str(e), (t, str(e))
 print("ALL OK")

@@ -19,7 +19,7 @@ import re
 import threading
 import traceback
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 MODEL = "claude-opus-5-5"
 EFFORT = "medium"
 API_URL = "https://api.anthropic.com/v1/messages"
@@ -271,17 +271,79 @@ def normalize_graph(g):
     return g
 
 
+def _json_scan(t):
+    """문자열 밖만 살핀다. → (닫는 괄호 바로 앞의 남는 쉼표를 뺀 글, 끝까지 닫히지 않은 괄호 수)"""
+    out, depth, in_str, esc = [], 0, False, False
+    for c in t:
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c in "{[":
+            depth += 1
+        elif c in "}]":
+            depth -= 1
+            k = len(out) - 1
+            while k >= 0 and out[k].isspace():
+                k -= 1
+            if k >= 0 and out[k] == ",":
+                del out[k]
+        out.append(c)
+        if depth == 0 and c in "}]" and not in_str:
+            break   # 정의 하나가 끝났다. 뒤는 설명 글
+    return "".join(out), depth
+
+
+def extract_graph(text):
+    """글 속에서 정의 JSON을 찾는다. 대화 답변을 통째로 붙여 넣어 앞뒤에 설명이 있어도 된다.
+    JSON이 아니면 None, 정의 JSON인데 읽을 수 없으면 까닭을 적은 ValueError."""
+    t = (text or "").strip().lstrip(u"\ufeff").strip()
+    if not t.startswith(("{", "```")) and not re.search(r'"nodes"\s*:', t):
+        return None   # 말로 적은 요청
+    dec, found, i = json.JSONDecoder(), [], t.find("{")
+    while i >= 0:
+        try:
+            g, end = dec.raw_decode(t, i)
+        except ValueError:
+            i = t.find("{", i + 1)
+            continue
+        if isinstance(g, dict) and "nodes" in g:
+            found.append(g)
+        i = t.find("{", end)
+    if len(found) > 1:
+        raise ValueError(u"정의가 %d개 들어 있어요. 하나만 남기고 붙여 넣어 주세요." % len(found))
+    if found:
+        return found[0]
+    # 못 읽었다: 끝에 남은 쉼표는 고쳐 읽고, 아니면 까닭을 알려 준다
+    key = re.search(r'"nodes"\s*:', t)
+    if key is None:
+        raise ValueError(u"그래프 JSON이 아니에요 (nodes가 없어요).")
+    m = re.search(r'\{\s*"', t)
+    if m is None or m.start() > key.start():
+        raise ValueError(u"JSON의 시작 부분({)이 없어요. 처음부터 다시 복사해 주세요.")
+    fixed, depth = _json_scan(t[m.start():])
+    try:
+        g = json.loads(fixed)
+    except ValueError as ex:
+        if depth > 0:
+            raise ValueError(u"JSON이 중간에서 끊겼어요. 끝의 } 까지 전부 복사했는지 확인해 주세요.")
+        pos = getattr(ex, "pos", 0)
+        raise ValueError(u"JSON의 %d번째 줄을 읽을 수 없어요: … %s …" % (
+            getattr(ex, "lineno", 0), fixed[max(0, pos - 30):pos + 30].replace("\n", " ")))
+    if "nodes" not in g:
+        raise ValueError(u"그래프 JSON이 아니에요 (nodes가 없어요).")
+    return g
+
+
 def parse_pasted(text):
-    """요청 칸에 JSON을 붙여 넣었으면 그래프로, 아니면 None."""
-    t = (text or "").strip()
-    if t.startswith("```"):
-        t = t.strip("`")
-        if t.lower().startswith("json"):
-            t = t[4:]
-    t = t.strip()
-    if not t.startswith("{"):
-        return None
-    return normalize_graph(json.loads(t))
+    """요청 칸에 JSON을 붙여 넣었으면 그래프로, 말로 적은 요청이면 None."""
+    g = extract_graph(text)
+    return None if g is None else normalize_graph(g)
 
 
 PARAM_PREFIX = "Params/"

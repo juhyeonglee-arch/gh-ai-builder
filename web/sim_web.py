@@ -44,19 +44,11 @@ def _lines(objs):
     return np.concatenate(segs).astype(np.float32).reshape(-1) if segs else np.zeros(0, np.float32)
 
 
-def _raw(text):
-    t = (text or "").strip()
-    if t.startswith("```"):
-        t = t.strip("`").strip()
-        if t.lower().startswith("json"): t = t[4:]
-    return json.loads(t)
-
-
 def run(text, overrides_json="{}"):
-    raw = _raw(text)
-    if not isinstance(raw, dict) or "nodes" not in raw: raise ValueError("그래프 JSON이 아니에요 (nodes가 없어요)")
+    raw = B.extract_graph(text)
+    if raw is None: raise ValueError("그래프 JSON이 아니에요 (nodes가 없어요)")
     ov = json.loads(overrides_json or "{}")
-    g = B.parse_pasted(json.dumps(raw))
+    g = B.normalize_graph(raw)
     for n in g["nodes"]:
         if n.get("id") in ov:
             c = n.get("component", "")
@@ -88,6 +80,7 @@ def run(text, overrides_json="{}"):
         elif "Boolean Toggle" in c:
             sliders.append({"id": n["id"], "name": n.get("nickname") or n["id"], "toggle": bool(n.get("toggle")), "group": n.get("group", "")})
     return {
+        "source": json.dumps(raw, ensure_ascii=False),  # 앞뒤 설명을 뺀 정의: 'JSON 복사'가 쓴다
         "title": g.get("title", ""), "summary": g.get("summary", ""), "notes": g.get("notes", ""),
         "groups": [{"id": x.get("id"), "label": x.get("label", "")} for x in g.get("groups", [])],
         "problems": sim.problems(), "names": names,

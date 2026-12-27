@@ -100,7 +100,7 @@ function renderLayers() {
 
 // ---------------- 계산 (워커) ----------------
 const worker = new Worker('worker.js');
-let ready = false, reqId = 0, srcText = '', overrides = {}, keepView = false;
+let ready = false, reqId = 0, srcText = '', srcGraph = '', overrides = {}, keepView = false;
 const pending = new Map();
 worker.onmessage = (ev) => {
   const d = ev.data;
@@ -120,8 +120,8 @@ async function run(text, { keep = false, sliders = !keep } = {}) {
   $('busyText').textContent = '계산 중… (큰 정의는 20초쯤 걸려요)';
   const d = await compute(text, overrides);
   $('busy').hidden = true; $('go').disabled = false;
-  if (d.type === 'error') { setStatus('계산하지 못했어요:\n' + d.text, true); window.__result = { error: d.text }; return; }
-  const m = d.meta;
+  if (d.type === 'error') { setStatus('계산하지 못했어요:\n' + d.text, true); srcGraph = ''; window.__result = { error: d.text }; return; }
+  const m = d.meta; srcGraph = m.source;
   buildScene(m, d.bufs); showResult(m); if (sliders) showSliders(m);
   setStatus(`계산 ${m.seconds.toFixed(1)}초 · 노드 ${m.nodes}개 · 선 ${m.wires}개`);
   window.__result = { bake: m.bake, problems: m.problems, names: m.names, seconds: m.seconds };
@@ -180,7 +180,8 @@ $('fit').onclick = fit;
 $('shot').onclick = () => { const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = 'gh_ai_미리보기.png'; a.click(); };
 $('copy').onclick = async () => {
   try {
-    const g = JSON.parse(srcText.trim().replace(/^```(json)?|```$/g, ''));
+    if (!srcGraph) throw new Error('먼저 정의를 계산해 주세요.');
+    const g = JSON.parse(srcGraph);
     for (const n of g.nodes || []) if (n.id in overrides) {
       const v = overrides[n.id];
       if (typeof v === 'boolean') { n.toggle = v; continue; }
