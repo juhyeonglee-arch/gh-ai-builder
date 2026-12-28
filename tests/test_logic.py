@@ -97,4 +97,22 @@ for t in ("", u"세로 루버 벽을 만들어 줘", u"간격은 {300}으로", N
 for t, why in ((J[:-20], u"끊겼"), (u"설명\n" + J[:60], u"끊겼"), (J + "\n" + J, u"2개"), ("{}", "nodes"), (J.replace('"id":"a",', '"id":"a"'), u"1번째 줄"), (J[30:], u"시작")):
     try: m.parse_pasted(t); raise SystemExit("should fail: " + t)
     except ValueError as e: assert why in str(e), (t, str(e))
+# Bake: 새 결과가 들어간 뒤에만 예전 결과를 지운다 (정의에 오류가 있으면 예전 결과를 남긴다)
+class Table(list):
+    def Delete(self, i, quiet): self[:] = [o for o in self if o.Id != i]
+def baked(i, tag): return Fake(Id=i, Attributes=Fake(GetUserString=lambda k: tag))
+def try_bake(new, title="t"):
+    table = Table([baked(1, "title:t"), baked(2, "title:t"), baked(3, "title:other"), baked(4, None)])
+    m.Rhino = Fake(RhinoDoc=Fake(ActiveDoc=Fake(Objects=table, Views=Fake(Redraw=lambda: None))))
+    def fake_objects(targets, root, tag, empty):
+        table.extend(baked(10 + i, tag) for i in range(new)); return new, root
+    keep, m.bake_objects = m.bake_objects, fake_objects
+    b = m.Builder(idx); b.graph = m.normalize_graph({"title": title, "nodes": []})
+    try: n, _ = b.bake(None)
+    finally: m.bake_objects = keep
+    return n, b.removed, b.kept, [o.Id for o in table]
+had = getattr(m, "Rhino", None)
+assert try_bake(3) == (3, 2, 0, [3, 4, 10, 11, 12])
+assert try_bake(0) == (0, 0, 2, [1, 2, 3, 4])
+m.Rhino = had
 print("ALL OK")
