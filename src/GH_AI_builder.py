@@ -19,7 +19,7 @@ import re
 import threading
 import traceback
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 MODEL = "claude-opus-5-5"
 EFFORT = "medium"
 API_URL = "https://api.anthropic.com/v1/messages"
@@ -968,7 +968,8 @@ class Builder(object):
         return issues
 
     def bake(self, doc):
-        """이 창에서 만든 정의의 마지막 결과를 Rhino 객체로 넣는다."""
+        """이 창에서 만든 정의의 마지막 결과를 Rhino 객체로 넣는다.
+        새 결과가 들어간 뒤에만 예전 결과를 지운다. 정의에 오류가 있어 새 결과가 없으면 예전 것을 남긴다."""
         root = "GH_AI::" + safe_layer_name(self.graph.get("title", ""))
         nicks = dict((n["id"], n.get("nickname") or n["id"]) for n in self.graph["nodes"])
         mats = dict((n["id"], n.get("material", "")) for n in self.graph["nodes"])
@@ -978,14 +979,17 @@ class Builder(object):
             if o is not None and doc.FindObject(o.InstanceGuid, True) is not None:
                 targets.append((o, nicks[nid], mats.get(nid, "")))
         tag = self.tag()
-        self.removed = delete_baked(tag)
-        for t in self.old_tags():
-            self.removed += delete_baked(t)
-        n, layer = bake_objects(targets, root, tag)
+        old = find_baked([tag] + self.old_tags())
+        self.removed, self.kept, self.empty = 0, 0, []
+        n, layer = bake_objects(targets, root, tag, self.empty)
         self.block_report = []
         if self.graph.get("blocks"):
             ni, self.block_report = bake_blocks(self.graph, self.objs, root, tag)
             n += ni
+        if n > 0:
+            self.removed = delete_objects(old)
+        else:
+            self.kept = len(old)
         return n, layer
 
     def tag(self):
@@ -1094,20 +1098,26 @@ def goo_to_plane(goo):
 TAG_KEY = "GH_AI"
 
 
-def delete_baked(tag):
-    """같은 정의로 예전에 Bake한 객체를 지운다. → 지운 개수"""
-    if not tag:
-        return 0
-    rdoc = Rhino.RhinoDoc.ActiveDoc
+def find_baked(tags):
+    """이 표들로 예전에 Bake한 객체의 Id 목록."""
+    tags = set(t for t in tags if t)
     ids = []
-    for ro in rdoc.Objects:
+    for ro in Rhino.RhinoDoc.ActiveDoc.Objects:
         try:
-            if ro.Attributes.GetUserString(TAG_KEY) == tag:
+            if ro.Attributes.GetUserString(TAG_KEY) in tags:
                 ids.append(ro.Id)
         except Exception:
             pass
+    return ids
+
+
+def delete_objects(ids):
+    """→ 지운 개수"""
+    rdoc = Rhino.RhinoDoc.ActiveDoc
     for i in ids:
         rdoc.Objects.Delete(i, True)
+    if ids:
+        rdoc.Views.Redraw()
     return len(ids)
 
 
@@ -1168,8 +1178,9 @@ def bake_blocks(graph, objs, root, tag=""):
     return total_inst, report
 
 
-def bake_objects(targets, root, tag=""):
-    """targets: [(GH 객체, 이름[, 재료])] → 첫 번째 출력의 형상을 root::(재료::)이름 레이어로 넣는다."""
+def bake_objects(targets, root, tag="", empty=None):
+    """targets: [(GH 객체, 이름[, 재료])] → 첫 번째 출력의 형상을 root::(재료::)이름 레이어로 넣는다.
+    empty(목록)를 주면 형상이 하나도 나오지 않은 부재 이름을 담는다."""
     rdoc = Rhino.RhinoDoc.ActiveDoc
     G = Rhino.Geometry
     total = 0
@@ -1188,10 +1199,13 @@ def bake_objects(targets, root, tag=""):
             attr.LayerIndex = ensure_layer(rdoc, root + "::" + safe_layer_name(label))
         if tag:
             attr.SetUserString(TAG_KEY, tag)
+        before = total
         for goo in param.VolatileData.AllData(True):
             g = goo_to_geometry(unwrap(goo))
             if g is not None and rdoc.Objects.Add(g, attr) != System.Guid.Empty:
                 total += 1
+        if total == before and empty is not None:
+            empty.append(label)
     rdoc.Views.Redraw()
     return total, root
 
@@ -1503,10 +1517,14 @@ class App(object):
                 for b in builders:
                     nb, layer = b.bake(doc)
                     n += nb
-                    msg = u"  ✓ %s: %d개" % (b.graph.get("title", ""), nb)
+                    msg = u"  %s %s: %d개" % (u"✓" if nb else u"✗", b.graph.get("title", ""), nb)
                     if getattr(b, "removed", 0):
                         msg += u" (예전 Bake %d개는 지우고 바꿨어요)" % b.removed
                     self.log(msg)
+                    if getattr(b, "kept", 0):
+                        self.log(u"     새 결과가 없어서 예전 Bake %d개는 지우지 않고 남겨 뒀어요." % b.kept)
+                    if nb and getattr(b, "empty", None):
+                        self.log(u"     형상이 나오지 않은 부재: %s (캔버스에서 빨간색·주황색 노드를 확인하세요)" % ", ".join(b.empty))
                     for r in getattr(b, "block_report", []):
                         self.log(u"     블록 " + r)
                 layer = "GH_AI"
