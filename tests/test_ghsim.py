@@ -151,6 +151,31 @@ def columns():
 cs = S.Sim(columns()).run(); tops = [(round(x.bbox()[0][0] + 500), round(x.bbox()[1][2])) for x, _, _ in cs.baked()]
 assert tops == [(0, 1000), (2000, 2000), (6000, 4000), (8000, 5000)], tops
 assert len([p for p in cs.problems() if p.startswith("ERROR")]) == 1
+
+
+# 8. 한 입력에 선이 여러 개: 먼저 합치고 나서 입력의 Graft/Flatten을 한 번 적용한다
+def two_rows(mapping="graft"):
+    """앞줄 3개, 뒷줄 3개의 점을 한 입력에 모아 기둥 6개를 세운다. 높이는 기둥마다 1~6 m."""
+    n = lambda i, c, **k: dict(id=i, component=c, group="g", nickname=i, **k)
+    return {"title": "두 줄 기둥", "summary": "", "notes": "", "groups": [{"id": "g", "label": "g", "note": ""}], "nodes": [
+        n("x", "Params/Input/Panel", text="0\n2000\n4000"), n("y", "Params/Input/Panel", text="3000"), n("r", "Params/Input/Panel", text="500"),
+        n("h", "Params/Input/Panel", text="1000\n2000\n3000\n4000\n5000\n6000"), n("front", "Vector/Point/Construct Point"), n("back", "Vector/Point/Construct Point"),
+        n("cir", "Curve/Primitive/Circle CNR"), n("uz", "Vector/Vector/Unit Z"), n("ext", "Surface/Freeform/Extrude", bake=True, material="concrete")],
+        "wires": [["x", "", "front", "X coordinate"], ["x", "", "back", "X coordinate"], ["y", "", "back", "Y coordinate"],
+                  ["front", "Point", "cir", "Center", mapping], ["back", "Point", "cir", "Center", "graft"], ["r", "", "cir", "Radius"],
+                  ["h", "", "uz", "Factor", "graft"], ["cir", "Circle", "ext", "Base"], ["uz", "Unit vector", "ext", "Direction"]]}
+
+
+for mapping, nwarn in (("graft", 0), ("none", 1)):
+    ts = S.Sim(two_rows(mapping)).run(); got = [tuple(np.round(x.bbox()[0][:2] + 500).astype(int)) + (round(x.bbox()[1][2]),) for x, _, _ in ts.baked()]
+    assert got == [(0, 0, 1000), (2000, 0, 2000), (4000, 0, 3000), (0, 3000, 4000), (2000, 3000, 5000), (4000, 3000, 6000)], got
+    assert len(ts.problems()) == nwarn, ts.problems()
+    assert len(ts.items("front")) == 3 and len(ts.items("back")) == 3
+s = S.Sim(two_rows("none")); s.g["wires"][4]["mapping"] = "none"; s.run()
+assert len(s.items("front")) == 3 and len(s.items("cir")) == 6  # 합칠 때 앞 컴포넌트의 결과를 바꾸지 않는다
+s = S.Sim({"title": "", "groups": [], "nodes": [dict(id=i, component="Params/Input/Panel", text=t) for i, t in (("a", "1"), ("b", "2"), ("c", ""))],
+           "wires": [["a", "", "c", ""], ["b", "", "c", ""]]}).run(); assert s.items("c") == [1, 2]
+assert list(S.merge_trees([{(1,): [3]}, {(0,): [1], (1,): [4]}]).items()) == [((0,), [1]), ((1,), [3, 4])]
 if len(sys.argv) > 1: S.render(geo, sys.argv[1], size=(900, 700))
 print("검사기 컴포넌트 %d개" % (len(S.COMPS) + len(S.TREE_COMPS)))
 print("ALL OK")

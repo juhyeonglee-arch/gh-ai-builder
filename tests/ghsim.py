@@ -1010,14 +1010,19 @@ def flatten(tree):
     return OrderedDict([((0,), [x for items in tree.values() for x in items])])
 
 
+def merge_trees(trees):
+    """여러 트리를 같은 가지끼리 차례로 이어 새 트리로 만든다(받은 트리는 바꾸지 않는다). 가지는 번호순."""
+    out = {}
+    for t in trees:
+        for p, items in t.items(): out.setdefault(p, []).extend(items)
+    return OrderedDict((p, out[p]) for p in sorted(out))
+
+
 def run_tree_comp(key, ins):
     if key == "Sets/Tree/Graft Tree": return {"Tree": graft(ins.get("Tree", {}))}
     if key == "Sets/Tree/Flatten Tree": return {"Tree": flatten(ins.get("Tree", {}))}
     if key == "Sets/Tree/Merge":
-        out = OrderedDict()
-        for name in ("Data 1", "Data 2"):
-            for p, items in ins.get(name, {}).items(): out.setdefault(p, []).extend(items)
-        return {"Result": out}
+        return {"Result": merge_trees([ins.get(name, {}) for name in ("Data 1", "Data 2")])}
     if key == "Sets/Tree/Flip Matrix":
         t = ins["Data"]; br = list(t.values()); paths = list(t.keys())
         if not br: return {"Data": OrderedDict()}
@@ -1155,18 +1160,11 @@ class Sim(object):
         for nid in order:
             n = self.nodes[nid]; key = self.resolve_key(n["component"]); msgs = self.msgs.setdefault(nid, [])
             if key.startswith("Params/"):
-                t = OrderedDict([((0,), self.param_value(n))])
-                for w in incoming.get(nid, []):
-                    t = self.fetch(w)
-                self.out[nid] = {"": t}; continue
-            trees = {}
-            for w in incoming.get(nid, []):
-                src = self.fetch(w)
-                name = self.in_name(key, w["to_input"])
-                if name in trees:
-                    for p, it in src.items(): trees[name].setdefault(p, []).extend(it)
-                else:
-                    trees[name] = src
+                ws = incoming.get(nid)
+                self.out[nid] = {"": self.gather(ws, "", msgs) if ws else OrderedDict([((0,), self.param_value(n))])}; continue
+            by_input = OrderedDict()
+            for w in incoming.get(nid, []): by_input.setdefault(self.in_name(key, w["to_input"]), []).append(w)
+            trees = {name: self.gather(ws, name, msgs) for name, ws in by_input.items()}
             if key in TREE_COMPS:
                 self.out[nid] = run_tree_comp(key, trees)
             elif key in COMPS:
@@ -1181,6 +1179,15 @@ class Sim(object):
         i = B.match_param([(n, n) for n in names], ref)
         return names[i] if i is not None else ref
 
+    def gather(self, ws, name, msgs):
+        """한 입력에 꽂힌 선들의 값. 그래스호퍼는 먼저 모두 합친 뒤 입력에 걸린 Graft/Flatten을 한 번 적용한다."""
+        t = self.fetch(ws[0]) if len(ws) == 1 else merge_trees([self.fetch(w) for w in ws])
+        kinds = [w.get("mapping") or "none" for w in ws]
+        m = ([k for k in kinds if k != "none"] or ["none"])[-1]  # 빌더와 같이 마지막에 정한 것이 남는다
+        if len(set(kinds)) > 1:
+            msgs.append(("warning", "입력 '%s'에 모인 선 %d개의 mapping이 서로 달라요. 그래스호퍼는 입력 하나에 하나만 적용해서 모두 %s로 계산함 (따로 하려면 Graft Tree·Flatten Tree를 앞에 두세요)" % (name, len(ws), m)))
+        return graft(t) if m == "graft" else flatten(t) if m == "flatten" else t
+
     def fetch(self, w):
         o = self.out.get(w["from_node"], {})
         n = self.nodes[w["from_node"]]; key = self.resolve_key(n["component"])
@@ -1189,9 +1196,6 @@ class Sim(object):
             names = list(o.keys())
             i = B.match_param([(x, x) for x in names], w.get("from_output"))
             t = o[names[i]] if i is not None else OrderedDict()
-        m = w.get("mapping", "none")
-        if m == "graft": t = graft(t)
-        elif m == "flatten": t = flatten(t)
         return t
 
     def items(self, nid, out=None):
