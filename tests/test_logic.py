@@ -28,7 +28,17 @@ assert m.match_param(P,"Points")==0 and m.match_param(P,"T")==1 and m.match_para
 assert m.match_param(P,"parameters")==2 and m.match_param(P,"1")==1 and m.match_param(P,"x") is None
 assert m.match_param([("Line","L")],"")==0
 
-assert m.sanitize_slider({"slider_min":10,"slider_max":2,"slider_value":50,"slider_integer":False})[:3]==(2,10,10)
+assert m.sanitize_slider({"slider_min":10,"slider_max":2,"slider_value":50,"slider_integer":False})[:3]==(2,50,50)
+# 정한 값을 자르거나 반올림하지 않는다 (예전에는 5000이 10으로, 0~100의 0.25가 소수 한 자리로 바뀌었다)
+assert m.sanitize_slider({"slider_value": 5000})[:3] == (0, 10000, 5000)
+assert m.sanitize_slider({"slider_value": -30})[:3] == (-60, 0, -30)
+assert m.sanitize_slider({"slider_min": 0, "slider_max": 100, "slider_value": 0.25})[2:] == (0.25, False, 2)
+assert m.sanitize_slider({"slider_min": 0, "slider_max": 9000, "slider_value": 37.5})[2:] == (37.5, False, 1)
+assert m.sanitize_slider({"slider_min": 0, "slider_max": 100, "slider_value": 40})[4] == 1
+assert m.sanitize_slider({"slider_min": 0, "slider_max": 1, "slider_value": 1 / 3.0})[2:] == (0.333333, False, 6)
+sl = m.normalize_graph({"nodes": [{"id": "a", "component": "Params/Input/Number Slider", "slider": [1000, 5000, 8000]},
+                                  {"id": "b", "component": "Params/Input/Panel", "text": "1"}]})["nodes"]
+assert (sl[0]["slider_min"], sl[0]["slider_max"], sl[0]["slider_value"]) == (1000, 8000, 8000) and sl[1]["slider_max"] == 0
 assert m.sanitize_slider({"slider_min":1,"slider_max":1,"slider_value":1,"slider_integer":True})[:3]==(1,2,1)
 
 g = {"title":"t","summary":"s","notes":"","groups":[{"id":"g1","label":"1. 입력","note":""},{"id":"g2","label":"2. 선","note":""}],

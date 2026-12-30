@@ -19,7 +19,7 @@ import re
 import threading
 import traceback
 
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 MODEL = "claude-opus-5-5"
 EFFORT = "medium"
 API_URL = "https://api.anthropic.com/v1/messages"
@@ -213,6 +213,7 @@ def match_param(params, ref):
 
 
 def sanitize_slider(n):
+    """→ (최소, 최대, 값, 정수인지, 소수 자릿수). 정한 값을 지킨다: 값이 범위를 벗어나면 값을 자르지 않고 범위를 넓힌다."""
     mn = float(n.get("slider_min", 0) or 0)
     mx = float(n.get("slider_max", 0) or 0)
     v = float(n.get("slider_value", 0) or 0)
@@ -220,8 +221,11 @@ def sanitize_slider(n):
     if mx < mn:
         mn, mx = mx, mn
     if mx == mn:
-        mx = mn + (10 if mn == 0 else abs(mn))
-    v = min(max(v, mn), mx)
+        if mn == 0 and v != 0:   # 범위를 적지 않았으면 0에서 값의 두 배까지
+            mn, mx = min(0.0, 2 * v), max(0.0, 2 * v)
+        else:
+            mx = mn + (10 if mn == 0 else abs(mn))
+    mn, mx = min(mn, v), max(mx, v)
     if integer:
         mn, mx, v = round(mn), round(mx), round(v)
         if mx == mn:
@@ -230,12 +234,23 @@ def sanitize_slider(n):
     else:
         span = mx - mn
         decimals = 3 if span <= 2 else (2 if span <= 50 else (1 if span <= 5000 else 0))
+        # 0~100 범위의 0.25가 0.3으로 반올림되지 않게 자릿수를 늘린다
+        while decimals < 6 and any(abs(round(x, decimals) - x) > 1e-9 for x in (mn, mx, v)):
+            decimals += 1
+        v = round(v, decimals)
     return mn, mx, v, integer, decimals
 
 
 NODE_DEFAULTS = {"group": "", "nickname": "", "slider_min": 0, "slider_max": 0, "slider_value": 0,
                  "slider_integer": False, "text": "", "toggle": False, "bake": False,
                  "material": "", "preview": False}
+
+
+def fix_slider(n):
+    """슬라이더 노드의 범위와 값을 캔버스에 놓일 그대로 맞춘다. 검사기·웹도 같은 값을 쓴다."""
+    if (n.get("component") or "").strip().lower().endswith("number slider"):
+        n["slider_min"], n["slider_max"], n["slider_value"], n["slider_integer"] = sanitize_slider(n)[:4]
+    return n
 
 
 def normalize_graph(g):
@@ -257,7 +272,7 @@ def normalize_graph(g):
             integer = bool(m.pop("int"))
             if "slider_integer" not in n:
                 m["slider_integer"] = integer
-        nodes.append(m)
+        nodes.append(fix_slider(m))
     g["nodes"] = nodes
     wires = []
     for w in g.get("wires", []):
