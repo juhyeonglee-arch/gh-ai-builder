@@ -52,7 +52,7 @@ def run(text, overrides_json="{}"):
     for n in g["nodes"]:
         if n.get("id") in ov:
             c = n.get("component", "")
-            if "Number Slider" in c: n["slider_value"] = float(ov[n["id"]])
+            if "Number Slider" in c: n["slider_value"] = float(ov[n["id"]]); B.fix_slider(n)
             elif "Boolean Toggle" in c: n["toggle"] = bool(ov[n["id"]])
     names = sorted(set(B.validate_graph(g, _IDX))) if _IDX is not None else []
     sim = S.Sim(g).run()
