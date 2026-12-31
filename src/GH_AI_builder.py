@@ -19,7 +19,7 @@ import re
 import threading
 import traceback
 
-VERSION = "0.9.4"
+VERSION = "0.9.5"
 MODEL = "claude-opus-5-5"
 EFFORT = "medium"
 API_URL = "https://api.anthropic.com/v1/messages"
@@ -836,7 +836,9 @@ class Builder(object):
             s.Minimum = System.Convert.ToDecimal(float(mn))
             s.Value = System.Convert.ToDecimal(float(v))
         elif tn == "GH_Panel":
-            o.UserText = n.get("text") or ""
+            # 한 줄이 값 하나. 새 패널은 Multiline Data가 켜져 있어 여러 줄이 글자 한 덩어리로 나가므로 끈다.
+            o.UserText = "\n".join(t for t in (n.get("text") or "").splitlines() if t.strip())
+            o.Properties.Multiline = False
         elif tn == "GH_BooleanToggle":
             o.Value = bool(n.get("toggle"))
 

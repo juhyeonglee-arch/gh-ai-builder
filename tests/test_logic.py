@@ -125,4 +125,11 @@ had = getattr(m, "Rhino", None)
 assert try_bake(3) == (3, 2, 0, [3, 4, 10, 11, 12])
 assert try_bake(0) == (0, 0, 2, [1, 2, 3, 4])
 m.Rhino = had
+# 패널: 여러 줄이면 한 줄이 값 하나로 나가야 한다 (새 GH 패널은 Multiline=True라 한 덩어리로 나간다)
+def panel_items(text):
+    p = Fake(GetType=lambda: Fake(Name="GH_Panel"), UserText="", Properties=Fake(Multiline=True))
+    m.Builder(idx)._configure(p, {"text": text})
+    return [p.UserText] if p.Properties.Multiline else p.UserText.split("\n")
+assert panel_items("1000\r\n2000\n\n3000\n") == ["1000", "2000", "3000"]
+assert panel_items("2") == ["2"] and panel_items(None) == [""]
 print("ALL OK")
