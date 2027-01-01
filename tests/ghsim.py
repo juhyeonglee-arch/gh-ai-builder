@@ -156,19 +156,40 @@ def as_bool(x):
     return bool(as_num(x))
 
 
+_N = r"\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*"
+
+
+def text_xyz(x):
+    """패널 글 "0,0,5"·"{0,0,5}" → 좌표. 그래스호퍼는 이 글을 점·벡터로 읽는다. 아니면 None."""
+    m = re.match(r"^\s*(\{)?%s,%s,%s(?(1)\})\s*$" % (_N, _N, _N), x) if isinstance(x, str) else None
+    return np.array([float(v) for v in m.groups()[1:]]) if m else None
+
+
+def text_dom(x):
+    """패널 글 "0 to 10"·"{0 to 10}" → (0, 10). 아니면 None."""
+    m = re.match(r"^\s*(\{)?%sto%s(?(1)\})\s*$" % (_N, _N), x, re.I) if isinstance(x, str) else None
+    return (float(m.group(2)), float(m.group(3))) if m else None
+
+
+def no_text(x, kind, example):
+    return "%s → %s 불가" % ("'%s'" % x if isinstance(x, str) else type(x).__name__, kind) + (" (글로 적으려면 %s처럼)" % example if isinstance(x, str) else "")
+
+
 def as_pt(x):
+    if text_xyz(x) is not None: return text_xyz(x)
     if isinstance(x, np.ndarray) and x.shape == (3,): return x
     if isinstance(x, Plane): return x.o
     if isinstance(x, Vec): return x.v.copy()
-    raise Err("%s → 점 불가" % type(x).__name__)
+    raise Err(no_text(x, "점", "0,0,5"))
 
 
 def as_vec(x):
+    if text_xyz(x) is not None: return text_xyz(x)
     if isinstance(x, Vec): return x.v
     if isinstance(x, np.ndarray) and x.shape == (3,): return x
     if isinstance(x, Plane): return x.z
     if isinstance(x, Curve) and len(x.p) == 2 and not x.closed: return x.p[1] - x.p[0]
-    raise Err("%s → 벡터 불가" % type(x).__name__)
+    raise Err(no_text(x, "벡터", "0,0,5"))
 
 
 def as_plane(x):
@@ -180,6 +201,10 @@ def as_plane(x):
 
 def as_dom(x):
     if isinstance(x, tuple) and x[0] == "dom": return x[1], x[2]
+    if text_dom(x) is not None: return text_dom(x)
+    if isinstance(x, str):
+        try: float(x)
+        except ValueError: raise Err(no_text(x, "구간", "0 to 10"))
     v = as_num(x); return (0.0, v) if v >= 0 else (v, 0.0)
 
 

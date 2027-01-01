@@ -176,6 +176,34 @@ assert len(s.items("front")) == 3 and len(s.items("cir")) == 6  # 합칠 때 앞
 s = S.Sim({"title": "", "groups": [], "nodes": [dict(id=i, component="Params/Input/Panel", text=t) for i, t in (("a", "1"), ("b", "2"), ("c", ""))],
            "wires": [["a", "", "c", ""], ["b", "", "c", ""]]}).run(); assert s.items("c") == [1, 2]
 assert list(S.merge_trees([{(1,): [3]}, {(0,): [1], (1,): [4]}]).items()) == [((0,), [1]), ((1,), [3, 4])]
+
+
+# 9. 패널에 글로 적은 점·벡터·구간도 그래스호퍼처럼 읽는다
+for t in ("0,0,5", "{0, 0, 5}", " 0.0,-0,5e0 "):
+    assert np.allclose(S.as_pt(t), (0, 0, 5)) and np.allclose(S.as_vec(t), (0, 0, 5)), t
+for t in ("0 to 10", "{0 To 10}", "0.0 TO 1e1"): assert S.as_dom(t) == (0, 10) == S.raw_dom(t), t
+assert S.as_dom("3 to -2") == (3, -2) and S.as_dom("4") == (0, 4)
+for f, t in ((S.as_pt, "0,5"), (S.as_pt, "{0,0,5"), (S.as_vec, "위로"), (S.as_dom, "0-10"), (S.as_num, "0 to 10")):
+    try: f(t)
+    except S.Err as ex: assert t in str(ex)
+    else: raise AssertionError(t)
+eq("Sets/Sequence/Range", "Range", [[0, 5, 10]], Domain=["0 to 10"], Steps=[2])
+
+
+def text_points():
+    """점 목록·이동 벡터·구간을 모두 패널 글로 적은 정의: 지그재그로 선 기둥 6개, 높이 1~6 m."""
+    n = lambda i, c, **k: dict(id=i, component=c, group="g", nickname=i, **k)
+    return {"title": "글로 적은 점", "summary": "", "notes": "", "groups": [{"id": "g", "label": "g", "note": ""}], "nodes": [
+        n("pts", "Params/Input/Panel", text="0,0,0\n2000,1500,0\n4000,0,0\n6000,1500,0\n8000,0,0\n10000,1500,0"), n("r", "Params/Input/Panel", text="500"),
+        n("dom", "Params/Input/Panel", text="1000 to 6000"), n("five", "Params/Input/Panel", text="5"), n("up", "Params/Input/Panel", text="{0,0,300}"),
+        n("h", "Sets/Sequence/Range"), n("cir", "Curve/Primitive/Circle CNR"), n("mv", "Transform/Euclidean/Move"), n("uz", "Vector/Vector/Unit Z"),
+        n("ext", "Surface/Freeform/Extrude", bake=True, material="concrete")],
+        "wires": [["pts", "", "cir", "Center"], ["r", "", "cir", "Radius"], ["dom", "", "h", "Domain"], ["five", "", "h", "Steps"], ["cir", "Circle", "mv", "Geometry"],
+                  ["up", "", "mv", "Motion"], ["h", "Range", "uz", "Factor"], ["mv", "Geometry", "ext", "Base"], ["uz", "Unit vector", "ext", "Direction"]]}
+
+
+ts = S.Sim(text_points()).run(); assert not ts.problems(), ts.problems()
+assert [round(x.bbox()[1][2]) for x, _, _ in ts.baked()] == [1300, 2300, 3300, 4300, 5300, 6300]
 if len(sys.argv) > 1: S.render(geo, sys.argv[1], size=(900, 700))
 print("검사기 컴포넌트 %d개" % (len(S.COMPS) + len(S.TREE_COMPS)))
 print("ALL OK")
